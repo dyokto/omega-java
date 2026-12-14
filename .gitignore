@@ -1,0 +1,7 @@
+target/
+.omega-e2e/
+.idea/
+.vscode/
+*.iml
+.DS_Store
+.claude/
