@@ -1,0 +1,8 @@
+[
+  {"uid": {"type": "Spiffe", "id": "spiffe://omega.local/java/app"}, "attrs": {}, "parents": []},
+  {"uid": {"type": "Spiffe", "id": "spiffe://omega.local/java/other"}, "attrs": {}, "parents": []},
+  {"uid": {"type": "HttpPath", "id": "/api/orders"}, "attrs": {}, "parents": []},
+  {"uid": {"type": "HttpPath", "id": "/api/admin"}, "attrs": {}, "parents": []},
+  {"uid": {"type": "Action", "id": "read"}, "attrs": {}, "parents": []},
+  {"uid": {"type": "Action", "id": "write"}, "attrs": {}, "parents": []}
+]
