@@ -125,6 +125,7 @@ class OmegaIT {
     assertTrue(response.evaluations().get(0).decision());
     assertFalse(response.evaluations().get(1).decision());
     assertEquals("java-e2e-batch", response.requestId());
+    assertFalse(response.allPermitted());
   }
 
   @Test

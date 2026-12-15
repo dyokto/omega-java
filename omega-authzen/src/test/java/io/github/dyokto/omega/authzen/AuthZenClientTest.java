@@ -2,13 +2,14 @@ package io.github.dyokto.omega.authzen;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -89,10 +90,55 @@ class AuthZenClientTest {
   }
 
   @Test
-  void aMissingEchoIsReportedAsNull() throws Exception {
+  void aPermitWithoutTheEchoedIdIsRefused() {
     pdp.answer(new FakePdp.Answer(200, "{\"decision\":true}", Map.of(), false));
 
-    assertNull(client.evaluation(READ_ORDERS).requestId());
+    AuthZenException e = assertThrows(AuthZenException.class, () -> client.evaluation(READ_ORDERS));
+
+    assertTrue(e.getMessage().contains("§10.1.3"), e.getMessage());
+  }
+
+  @Test
+  void aPermitEchoingAnotherIdIsRefused() {
+    pdp.answer(
+        new FakePdp.Answer(200, "{\"decision\":true}", Map.of("X-Request-ID", "other"), false));
+
+    assertThrows(AuthZenException.class, () -> client.evaluation(READ_ORDERS, "mine"));
+  }
+
+  @Test
+  void aDuplicateDecisionKeyIsRefused() {
+    pdp.ok("{\"decision\":false,\"decision\":true}");
+
+    assertThrows(AuthZenException.class, () -> client.evaluation(READ_ORDERS));
+  }
+
+  @Test
+  void deeplyNestedContextIsAMalformedResponse() {
+    String nested = "{\"a\":".repeat(5000) + "1" + "}".repeat(5000);
+    pdp.ok("{\"decision\":true,\"context\":" + nested + "}");
+
+    assertThrows(AuthZenException.class, () -> client.evaluation(READ_ORDERS));
+  }
+
+  @Test
+  void aBodyThatStallsIsATimeout() {
+    AuthZenClient quick = AuthZenClient.builder(pdp.uri()).timeout(Duration.ofMillis(500)).build();
+    pdp.answer(new FakePdp.Answer(200, "{\"decision\":true}", Map.of(), true, 5000));
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(3),
+        () -> assertThrows(HttpTimeoutException.class, () -> quick.evaluation(READ_ORDERS)));
+  }
+
+  @Test
+  void nullFromASupplierIsAnIoException() {
+    AuthZenClient noToken = AuthZenClient.builder(pdp.uri()).authorization(() -> null).build();
+    AuthZenClient noId = AuthZenClient.builder(pdp.uri()).requestIds(() -> null).build();
+
+    assertThrows(IOException.class, () -> noToken.evaluation(READ_ORDERS));
+    assertThrows(IOException.class, () -> noId.evaluation(READ_ORDERS));
+    assertTrue(pdp.received().isEmpty(), "nothing is sent");
   }
 
   @Test

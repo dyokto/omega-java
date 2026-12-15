@@ -9,6 +9,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: actions-audit-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   audit:
     name: zizmor / actionlint
