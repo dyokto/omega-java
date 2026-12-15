@@ -70,12 +70,73 @@ class EvaluationsTest {
 
   @Test
   void aShortCircuitedResponseIsAccepted() throws Exception {
-    pdp.ok("{\"evaluations\":[{\"decision\":false}]}");
+    pdp.ok("{\"evaluations\":[{\"decision\":false}]}")
+        .ok("{\"evaluations\":[{\"decision\":true}]}");
 
-    EvaluationsResponse response =
+    EvaluationsResponse denied =
         client.evaluations(twoResources(EvaluationsSemantic.DENY_ON_FIRST_DENY));
+    EvaluationsResponse permitted =
+        client.evaluations(twoResources(EvaluationsSemantic.PERMIT_ON_FIRST_PERMIT));
 
-    assertEquals(1, response.evaluations().size());
+    assertEquals(1, denied.evaluations().size());
+    assertFalse(denied.allPermitted());
+    assertEquals(1, permitted.evaluations().size());
+    assertFalse(permitted.allPermitted(), "the second entry was never evaluated");
+  }
+
+  @Test
+  void allPermittedNeedsEveryEntryPermitted() throws Exception {
+    pdp.ok("{\"evaluations\":[{\"decision\":true},{\"decision\":true}]}")
+        .ok("{\"evaluations\":[{\"decision\":true},{\"decision\":false}]}");
+
+    assertTrue(client.evaluations(twoResources(null)).allPermitted());
+    assertFalse(client.evaluations(twoResources(null)).allPermitted());
+  }
+
+  @Test
+  void executeAllMustAnswerEveryEntry() {
+    for (EvaluationsSemantic semantic :
+        new EvaluationsSemantic[] {null, EvaluationsSemantic.EXECUTE_ALL}) {
+      pdp.ok("{\"evaluations\":[{\"decision\":true}]}");
+      assertThrows(AuthZenException.class, () -> client.evaluations(twoResources(semantic)));
+    }
+  }
+
+  @Test
+  void aShortCircuitMustStopOnTheStoppingDecision() {
+    // deny_on_first_deny that stops on a permit: the second entry was never decided.
+    pdp.ok("{\"evaluations\":[{\"decision\":true}]}");
+    assertThrows(
+        AuthZenException.class,
+        () -> client.evaluations(twoResources(EvaluationsSemantic.DENY_ON_FIRST_DENY)));
+    // permit_on_first_permit that stops on a deny.
+    pdp.ok("{\"evaluations\":[{\"decision\":false}]}");
+    assertThrows(
+        AuthZenException.class,
+        () -> client.evaluations(twoResources(EvaluationsSemantic.PERMIT_ON_FIRST_PERMIT)));
+  }
+
+  @Test
+  void aShortCircuitMustNotGoOnAfterTheStoppingDecision() {
+    pdp.ok("{\"evaluations\":[{\"decision\":false},{\"decision\":true}]}");
+
+    assertThrows(
+        AuthZenException.class,
+        () -> client.evaluations(twoResources(EvaluationsSemantic.DENY_ON_FIRST_DENY)));
+  }
+
+  @Test
+  void anEmptyListOfDecisionsIsRefused() {
+    pdp.ok("{\"evaluations\":[]}");
+
+    assertThrows(AuthZenException.class, () -> client.evaluations(twoResources(null)));
+  }
+
+  @Test
+  void aNullDecisionIsRefused() {
+    pdp.ok("{\"evaluations\":[{\"decision\":true},null]}");
+
+    assertThrows(AuthZenException.class, () -> client.evaluations(twoResources(null)));
   }
 
   @Test

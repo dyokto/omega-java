@@ -4,29 +4,41 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
  * A client for the OpenID AuthZEN Authorization API 1.0 as omega serves it under {@code
  * /access/v1/}.
  *
- * <p>Every call sends an {@code X-Request-ID} (§10.1.3): the one passed in, or a random UUID. The
- * id the PDP echoes is on the response, and on {@link AuthZenException} for an error.
+ * <p>Every call sends an {@code X-Request-ID} (§10.1.3): the one passed in, or one from {@link
+ * Builder#requestIds}, random UUIDs by default. A 2xx answer from an {@code /access/v1/} endpoint
+ * must echo the same id, since §10.1.3 makes that a MUST for the PDP; one that does not is a
+ * malformed response. omega does not echo the id on its metadata document, so {@link #metadata()}
+ * sends one without requiring it back. The id echoed with an error is on {@link AuthZenException}.
  *
  * <p>A deny is a normal response with {@link EvaluationResponse#allowed()} false. Anything else
- * that goes wrong (a non-2xx status, a body that is not a valid AuthZEN response, a timeout, a
- * connection failure) is an {@link IOException}, so a PEP that denies on {@code IOException} fails
+ * that goes wrong (a non-2xx status, a body that is not a valid AuthZEN response, no complete
+ * response within the timeout, a connection failure, a request id or authorization supplier that
+ * returns null) is an {@link IOException}, so a PEP that denies on {@code IOException} fails
  * closed.
  *
  * <p>Instances are immutable and safe to share between threads.
@@ -157,16 +169,12 @@ public final class AuthZenClient {
     Objects.requireNonNull(request, "request");
     Reply reply = post(EVALUATIONS_PATH, request, requestId);
     EvaluationsBody body = reply.read(Json.MAPPER.constructType(EvaluationsBody.class));
-    if (body.evaluations().size() > request.evaluations().size()) {
-      throw reply.malformed(
-          "response holds "
-              + body.evaluations().size()
-              + " decisions for "
-              + request.evaluations().size()
-              + " evaluations",
-          null);
+    String problem = Batch.check(request, body.evaluations());
+    if (problem != null) {
+      throw reply.malformed(problem, null);
     }
-    return new EvaluationsResponse(body.evaluations(), reply.requestId());
+    return new EvaluationsResponse(
+        body.evaluations(), request.evaluations().size(), reply.requestId());
   }
 
   /**
@@ -196,7 +204,8 @@ public final class AuthZenClient {
   public SearchResponse<Subject> searchSubject(SubjectSearchRequest request, String requestId)
       throws IOException, InterruptedException {
     Objects.requireNonNull(request, "request");
-    return search(SEARCH_SUBJECT_PATH, request, requestId, Subject.class);
+    return search(
+        SEARCH_SUBJECT_PATH, request, requestId, Subject.class, SearchResults.subjects(request));
   }
 
   /**
@@ -226,7 +235,8 @@ public final class AuthZenClient {
   public SearchResponse<Resource> searchResource(ResourceSearchRequest request, String requestId)
       throws IOException, InterruptedException {
     Objects.requireNonNull(request, "request");
-    return search(SEARCH_RESOURCE_PATH, request, requestId, Resource.class);
+    return search(
+        SEARCH_RESOURCE_PATH, request, requestId, Resource.class, SearchResults.resources(request));
   }
 
   /**
@@ -256,7 +266,8 @@ public final class AuthZenClient {
   public SearchResponse<Action> searchAction(ActionSearchRequest request, String requestId)
       throws IOException, InterruptedException {
     Objects.requireNonNull(request, "request");
-    return search(SEARCH_ACTION_PATH, request, requestId, Action.class);
+    return search(
+        SEARCH_ACTION_PATH, request, requestId, Action.class, SearchResults.actions(request));
   }
 
   /**
@@ -265,7 +276,9 @@ public final class AuthZenClient {
    *
    * @param request the first request; its page token, if any, is where the walk starts
    * @return the results of every page, in order
-   * @throws AuthZenException on an error, or after {@value #SEARCH_PAGES_MAX} pages
+   * @throws IllegalArgumentException if the request asks for pages of 0 results, which never end
+   * @throws AuthZenException on an error, on a {@code next_token} seen before, or after {@value
+   *     #SEARCH_PAGES_MAX} pages
    * @throws IOException on a transport failure
    * @throws InterruptedException if interrupted while waiting
    */
@@ -279,7 +292,9 @@ public final class AuthZenClient {
    *
    * @param request the first request; its page token, if any, is where the walk starts
    * @return the results of every page, in order
-   * @throws AuthZenException on an error, or after {@value #SEARCH_PAGES_MAX} pages
+   * @throws IllegalArgumentException if the request asks for pages of 0 results, which never end
+   * @throws AuthZenException on an error, on a {@code next_token} seen before, or after {@value
+   *     #SEARCH_PAGES_MAX} pages
    * @throws IOException on a transport failure
    * @throws InterruptedException if interrupted while waiting
    */
@@ -293,7 +308,9 @@ public final class AuthZenClient {
    *
    * @param request the first request; its page token, if any, is where the walk starts
    * @return the results of every page, in order
-   * @throws AuthZenException on an error, or after {@value #SEARCH_PAGES_MAX} pages
+   * @throws IllegalArgumentException if the request asks for pages of 0 results, which never end
+   * @throws AuthZenException on an error, on a {@code next_token} seen before, or after {@value
+   *     #SEARCH_PAGES_MAX} pages
    * @throws IOException on a transport failure
    * @throws InterruptedException if interrupted while waiting
    */
@@ -305,7 +322,9 @@ public final class AuthZenClient {
   /**
    * Fetches the PDP metadata (§9.2) and checks that its {@code policy_decision_point} is identical
    * to this client's PDP URL (§9.2.3). A mismatch is refused, since using the document would let
-   * one PDP send this client to another's endpoints.
+   * one PDP send this client to another's endpoints. Every URL in the document must be absolute
+   * {@code https} with a host (§9.1.1, §10.1); plain {@code http} is accepted only for a loopback
+   * host, for a PDP on the same machine.
    *
    * @return the metadata
    * @throws AuthZenException on an error status, a malformed document or a mismatched identifier
@@ -314,9 +333,14 @@ public final class AuthZenClient {
    */
   public PdpMetadata metadata() throws IOException, InterruptedException {
     URI uri = metadataUri(base);
-    HttpRequest request = newRequest(uri, null).GET().build();
-    Reply reply = send(request);
+    HttpRequest request = newRequest(uri, nextRequestId(null)).GET().build();
+    Reply reply = send(request, null);
     PdpMetadata metadata = reply.read(Json.MAPPER.constructType(PdpMetadata.class));
+    String unusable = Endpoints.firstUnusable(metadata);
+    if (unusable != null) {
+      throw reply.malformed(
+          "metadata URL " + unusable + " is not https with a host (AuthZEN 1.0 §10.1)", null);
+    }
     if (!metadata.policyDecisionPoint().equals(pdp)) {
       throw reply.malformed(
           "metadata names policy_decision_point "
@@ -336,17 +360,29 @@ public final class AuthZenClient {
   }
 
   private <T> SearchResponse<T> search(
-      String path, Object request, String requestId, Class<T> entity)
+      String path, Object request, String requestId, Class<T> entity, Predicate<T> expected)
       throws IOException, InterruptedException {
     Reply reply = post(path, request, requestId);
     JavaType type = Json.MAPPER.getTypeFactory().constructParametricType(SearchBody.class, entity);
     SearchBody<T> body = reply.read(type);
+    for (T result : body.results()) {
+      if (!expected.test(result)) {
+        throw reply.malformed(
+            "search result " + result + " is not of the searched type or not a candidate (§8.3)",
+            null);
+      }
+    }
     return new SearchResponse<>(body.results(), body.page(), body.context(), reply.requestId());
   }
 
   private <T> List<T> walkPages(PageRequest first, PageFetcher<T> fetcher)
       throws IOException, InterruptedException {
+    if (first != null && first.limit() != null && first.limit() == 0) {
+      throw new IllegalArgumentException(
+          "a page limit of 0 returns no results and a token for the same position; it never ends");
+    }
     List<T> results = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
     PageRequest page = first;
     for (int pages = 0; pages < SEARCH_PAGES_MAX; pages++) {
       SearchResponse<T> response = fetcher.fetch(page);
@@ -354,15 +390,17 @@ public final class AuthZenClient {
       if (!response.hasNextPage()) {
         return results;
       }
-      PageRequest next =
-          page == null
-              ? new PageRequest(response.page().nextToken(), null)
-              : page.next(response.page());
-      if (page != null && next.token().equals(page.token())) {
+      String token = response.page().nextToken();
+      if (!seen.add(token)) {
         throw new AuthZenException(
-            "PDP returned the same next_token twice", 200, null, response.requestId(), -1, null);
+            "PDP returned a next_token it had returned before",
+            200,
+            null,
+            response.requestId(),
+            -1,
+            null);
       }
-      page = next;
+      page = page == null ? new PageRequest(token, null) : page.next(response.page());
     }
     throw new AuthZenException(
         "search did not finish within " + SEARCH_PAGES_MAX + " pages", 200, null, null, -1, null);
@@ -376,13 +414,24 @@ public final class AuthZenClient {
     } catch (JsonProcessingException e) {
       throw new IllegalArgumentException("request cannot be written as JSON", e);
     }
-    String id = requestId != null ? requestId : requestIds.get();
+    String id = nextRequestId(requestId);
     HttpRequest request =
         newRequest(endpoint(path), id)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofByteArray(json))
             .build();
-    return send(request);
+    return send(request, id);
+  }
+
+  private String nextRequestId(String requestId) throws IOException {
+    if (requestId != null) {
+      return requestId;
+    }
+    String generated = requestIds.get();
+    if (generated == null) {
+      throw new IOException("the requestIds supplier returned null");
+    }
+    return generated;
   }
 
   private URI endpoint(String path) {
@@ -390,48 +439,80 @@ public final class AuthZenClient {
     return URI.create(prefix + path);
   }
 
-  private HttpRequest.Builder newRequest(URI uri, String requestId) {
+  private HttpRequest.Builder newRequest(URI uri, String requestId) throws IOException {
     HttpRequest.Builder builder =
-        HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", "application/json");
-    if (requestId != null) {
-      builder.header(REQUEST_ID_HEADER, requestId);
-    }
+        HttpRequest.newBuilder(uri)
+            .timeout(timeout)
+            .header("Accept", "application/json")
+            .header(REQUEST_ID_HEADER, requestId);
     if (authorization != null) {
-      builder.header("Authorization", Objects.requireNonNull(authorization.get(), "authorization"));
+      String value = authorization.get();
+      if (value == null) {
+        throw new IOException("the authorization supplier returned null");
+      }
+      builder.header("Authorization", value);
     }
     return builder;
   }
 
-  private Reply send(HttpRequest request) throws IOException, InterruptedException {
-    HttpResponse<InputStream> response =
-        httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+  /**
+   * Sends {@code request} and reads the whole response within the timeout. The timeout of {@link
+   * HttpRequest} covers only the response headers, so the body is bounded here: a PDP that stalls
+   * mid-body is an {@link HttpTimeoutException}, and the exchange is cancelled.
+   *
+   * @param sentId the request id that a 2xx answer must echo, or null to not require it
+   */
+  private Reply send(HttpRequest request, String sentId) throws IOException, InterruptedException {
+    CompletableFuture<HttpResponse<byte[]>> future =
+        httpClient.sendAsync(request, info -> new BoundedBody(responseBytesMax, info));
+    HttpResponse<byte[]> response = await(future);
     String requestId = response.headers().firstValue(REQUEST_ID_HEADER).orElse(null);
-    byte[] body;
-    try (InputStream in = response.body()) {
-      body = in.readNBytes(responseBytesMax + 1);
-    }
-    if (body.length > responseBytesMax) {
-      throw new AuthZenException(
-          "response body exceeds " + responseBytesMax + " bytes",
-          response.statusCode(),
-          null,
-          requestId,
-          -1,
-          null);
-    }
     int status = response.statusCode();
+    byte[] body = response.body();
     if (status < 200 || status > 299) {
       String error = errorMessage(body);
-      long retryAfter = retryAfterSeconds(response);
       throw new AuthZenException(
           "PDP answered " + status + (error == null ? "" : ": " + error),
           status,
           error,
           requestId,
-          retryAfter,
+          retryAfterSeconds(response),
           null);
     }
-    return new Reply(status, body, requestId);
+    Reply reply = new Reply(status, body, requestId);
+    if (sentId != null && !sentId.equals(requestId)) {
+      throw reply.malformed(
+          "PDP echoed X-Request-ID "
+              + (requestId == null ? "(none)" : requestId)
+              + " for "
+              + sentId
+              + " (AuthZEN 1.0 §10.1.3)",
+          null);
+    }
+    return reply;
+  }
+
+  private HttpResponse<byte[]> await(CompletableFuture<HttpResponse<byte[]>> future)
+      throws IOException, InterruptedException {
+    try {
+      return future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+    } catch (TimeoutException e) {
+      future.cancel(true);
+      throw new HttpTimeoutException("no complete response within " + timeout);
+    } catch (InterruptedException e) {
+      future.cancel(true);
+      throw e;
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof BoundedBody.TooLarge tooLarge) {
+        throw new AuthZenException(
+            tooLarge.getMessage(), tooLarge.status, null, tooLarge.requestId, -1, tooLarge);
+      }
+      if (cause instanceof IOException io) {
+        throw io;
+      }
+      throw new IOException("request failed", cause);
+    }
   }
 
   /** The error message of §10.1.2: omega's {@code {"error": "..."}}, or the body as text. */
@@ -511,7 +592,7 @@ public final class AuthZenClient {
       if (pdp.getRawQuery() != null || pdp.getRawFragment() != null) {
         throw new IllegalArgumentException("pdp must have no query or fragment: " + pdp);
       }
-      String scheme = pdp.getScheme().toLowerCase(java.util.Locale.ROOT);
+      String scheme = pdp.getScheme().toLowerCase(Locale.ROOT);
       if (!scheme.equals("https") && !scheme.equals("http")) {
         throw new IllegalArgumentException("pdp must be an http or https URL: " + pdp);
       }
@@ -532,7 +613,7 @@ public final class AuthZenClient {
     }
 
     /**
-     * The timeout of each request, from sending it to receiving the response headers.
+     * The timeout of each request, from sending it to having read the whole response.
      *
      * @param timeout the timeout, positive
      * @return this builder
@@ -561,7 +642,8 @@ public final class AuthZenClient {
     }
 
     /**
-     * Where request ids come from when a call does not pass one. Random UUIDs by default.
+     * Where request ids come from when a call does not pass one. Random UUIDs by default. A null
+     * from the supplier fails the call with an {@link IOException}.
      *
      * @param requestIds the supplier
      * @return this builder
@@ -573,7 +655,8 @@ public final class AuthZenClient {
 
     /**
      * An {@code Authorization} header value to send with every request, for a PDP behind a gateway
-     * that authenticates callers (§11.2). Called once per request, so a token can rotate.
+     * that authenticates callers (§11.2). Called once per request, so a token can rotate. A null
+     * from the supplier fails the call with an {@link IOException}.
      *
      * @param authorization the supplier of the header value, for example {@code "Bearer ..."}
      * @return this builder

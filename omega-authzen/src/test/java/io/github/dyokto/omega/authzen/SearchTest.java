@@ -112,6 +112,64 @@ class SearchTest {
   }
 
   @Test
+  void searchAllStopsOnATokenCycle() {
+    pdp.ok("{\"results\":[],\"page\":{\"next_token\":\"A\"}}")
+        .ok("{\"results\":[],\"page\":{\"next_token\":\"B\"}}")
+        .ok("{\"results\":[],\"page\":{\"next_token\":\"A\"}}");
+
+    assertThrows(
+        AuthZenException.class,
+        () ->
+            client.searchSubjectAll(
+                SubjectSearchRequest.ofType("Spiffe", Action.of("read"), ORDERS)));
+    assertEquals(3, pdp.received().size());
+  }
+
+  @Test
+  void searchAllRefusesALimitOfZero() {
+    ActionSearchRequest request =
+        ActionSearchRequest.of(APP, ORDERS).withPage(PageRequest.ofLimit(0));
+
+    assertThrows(IllegalArgumentException.class, () -> client.searchActionAll(request));
+    assertTrue(pdp.received().isEmpty());
+  }
+
+  @Test
+  void aNullResultIsAMalformedResponse() {
+    pdp.ok("{\"results\":[null]}");
+
+    assertThrows(
+        AuthZenException.class, () -> client.searchAction(ActionSearchRequest.of(APP, ORDERS)));
+  }
+
+  @Test
+  void aResultOfAnotherTypeIsRefused() {
+    pdp.ok("{\"results\":[{\"type\":\"User\",\"id\":\"alice\"}]}");
+
+    assertThrows(
+        AuthZenException.class,
+        () ->
+            client.searchSubject(SubjectSearchRequest.ofType("Spiffe", Action.of("read"), ORDERS)));
+  }
+
+  @Test
+  void aResultThatWasNotACandidateIsRefused() {
+    pdp.ok("{\"results\":[{\"type\":\"HttpPath\",\"id\":\"/api/admin\"}]}")
+        .ok("{\"results\":[{\"name\":\"delete\"}]}");
+
+    assertThrows(
+        AuthZenException.class,
+        () ->
+            client.searchResource(
+                ResourceSearchRequest.ofCandidates(APP, Action.of("read"), List.of(ORDERS))));
+    assertThrows(
+        AuthZenException.class,
+        () ->
+            client.searchAction(
+                ActionSearchRequest.ofCandidates(APP, ORDERS, List.of(Action.of("read")))));
+  }
+
+  @Test
   void searchAllStopsOnARepeatedToken() {
     pdp.ok("{\"results\":[],\"page\":{\"next_token\":\"same\"}}")
         .ok("{\"results\":[],\"page\":{\"next_token\":\"same\"}}");

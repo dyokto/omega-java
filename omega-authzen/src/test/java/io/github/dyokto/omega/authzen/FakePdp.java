@@ -19,8 +19,20 @@ import java.util.Map;
 /** A local HTTP server that answers with scripted responses and records what it received. */
 final class FakePdp implements AutoCloseable {
 
-  /** One scripted answer. */
-  record Answer(int status, String body, Map<String, String> headers, boolean echoRequestId) {}
+  /**
+   * One scripted answer. With {@code stallMillis} above zero the server sends the headers and the
+   * first byte of the body, then waits that long before the rest.
+   */
+  record Answer(
+      int status,
+      String body,
+      Map<String, String> headers,
+      boolean echoRequestId,
+      long stallMillis) {
+    Answer(int status, String body, Map<String, String> headers, boolean echoRequestId) {
+      this(status, body, headers, echoRequestId, 0);
+    }
+  }
 
   /** One received request. */
   record Received(String method, String path, Map<String, List<String>> headers, String body) {
@@ -97,7 +109,24 @@ final class FakePdp implements AutoCloseable {
     byte[] bytes = answer.body().getBytes(StandardCharsets.UTF_8);
     exchange.sendResponseHeaders(answer.status(), bytes.length == 0 ? -1 : bytes.length);
     try (OutputStream out = exchange.getResponseBody()) {
-      out.write(bytes);
+      if (answer.stallMillis() > 0) {
+        out.write(bytes, 0, 1);
+        out.flush();
+        sleep(answer.stallMillis());
+        out.write(bytes, 1, bytes.length - 1);
+      } else {
+        out.write(bytes);
+      }
+    } catch (IOException e) {
+      // The client gave up on a stalled answer; nothing to do.
+    }
+  }
+
+  private static void sleep(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 

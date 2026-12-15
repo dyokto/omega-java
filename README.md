@@ -48,10 +48,12 @@ mvn install
 
 ## What works
 
-- `evaluation`, `evaluations` (top-level defaults, `options.evaluations_semantic`) and `searchSubject` / `searchResource` / `searchAction`, each with an optional request id. Without one, a random UUID is sent as `X-Request-ID`; the id the server echoes is on the response.
-- Search in both shapes omega accepts: the spec's type-only pattern (omega needs `--authzen-search-entity-store`) and omega's candidate lists (`subjects`, `resources`, `actions`). `searchSubjectAll` and the other two walk `next_token` to the end, including the empty pages omega can return mid-search, and stop after 1000 pages or a repeated token.
-- `metadata()` reads `/.well-known/authzen-configuration` and refuses a document whose `policy_decision_point` is not the URL the client was built with (§9.2.3).
-- Responses are read strictly: a missing or non-boolean `decision`, a missing `results` or `next_token`, more batch decisions than entries, or a body over 1 MiB is an `AuthZenException`. Unknown keys are ignored, as §9.2.2 and §5.5.1 allow; omega's top-level `reasons` is read from `context.reasons` instead.
+- `evaluation`, `evaluations` (top-level defaults, `options.evaluations_semantic`) and `searchSubject` / `searchResource` / `searchAction`, each with an optional request id. Without one, a random UUID is sent as `X-Request-ID`. A 2xx answer that does not echo the same id is refused (§10.1.3 makes the echo a MUST).
+- A batch answer is checked against its semantic: `execute_all` must answer every entry, and a short-circuited answer must end on the decision that stops it. `allPermitted()` is true only when every entry was evaluated and permitted.
+- Search in both shapes omega accepts: the spec's type-only pattern (omega needs `--authzen-search-entity-store`) and omega's candidate lists (`subjects`, `resources`, `actions`). `searchSubjectAll` and the other two walk `next_token` to the end, including the empty pages omega can return mid-search, and stop after 1000 pages or on a `next_token` they have seen before. They refuse a page limit of 0, which omega answers with a token for the same position.
+- Search results are checked (§8.3): each has the type searched for, and, for a candidate-list search, is one of the candidates.
+- `metadata()` reads `/.well-known/authzen-configuration` and refuses a document whose `policy_decision_point` is not the URL the client was built with (§9.2.3), or that holds a URL that is not `https` with a host (plain `http` is accepted for a loopback host only).
+- Responses are read strictly: a missing or non-boolean `decision`, a duplicate key, a missing `results` or `next_token`, a null entry, or a body over 1 MiB is an `AuthZenException`. The timeout covers the whole response, body included. Unknown keys are ignored, as §9.2.2 and §5.5.1 allow; omega's top-level `reasons` is read from `context.reasons` instead.
 - `WorkloadIdentity` opens java-spiffe's `DefaultX509Source` on a socket path or `SPIFFE_ENDPOINT_SOCKET`, and turns an SVID or SPIFFE ID into the `Spiffe` subject omega's Cedar policies match.
 
 `scripts/e2e.sh` checks all of this against a real `omega server` and `omega agent`, in CI on every push.
