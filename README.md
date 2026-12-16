@@ -3,6 +3,9 @@
 [![ci](https://github.com/dyokto/omega-java/actions/workflows/ci.yml/badge.svg)](https://github.com/dyokto/omega-java/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
+> [!NOTE]
+> Archived on 2026-12-17. Nobody was using it, and the work goes to [dyokto/visado](https://github.com/dyokto/visado) and [dyokto/demo](https://github.com/dyokto/demo) for now. The code still works against the omega version it was tested with. Open an issue on [dyokto/omega](https://github.com/dyokto/omega) if you need it back.
+
 Java client for [omega](https://github.com/dyokto/omega). It asks omega's [AuthZEN 1.0](https://openid.net/specs/authorization-api-1_0-final.html) endpoints for access decisions, and reads the workload's own X.509-SVID from `omega agent` through [java-spiffe](https://github.com/spiffe/java-spiffe).
 
 > [!IMPORTANT]
